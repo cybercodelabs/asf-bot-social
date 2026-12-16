@@ -1,22 +1,29 @@
 name: Update ASF target
 
-# Daily check against JustArchiNET/ArchiSteamFarm.
-# Opens a PR that bumps ASFTargetVersion (+ plugin patch) when a newer stable release exists.
-# CI must pass on the PR before merge. Releases are created by release-on-bump after merge.
+# Daily check against JustArchiNET/ArchiSteamFarm (06:00 UTC = 01:00 Peru).
+# Opens ONE PR when a newer stable release exists. If that PR/branch already exists,
+# reports its URL and exits without rewriting commits or force-pushing.
+# Prereleases stay behind workflow_dispatch (include_prereleases / force_version).
 #
-# Security:
-# - Runs only on schedule / workflow_dispatch (trusted repo context), never on pull_request.
-# - Commits are limited to an allowlist of files (no .github/workflow mutations).
-# - Does not use pull_request_target.
+# Auth (optional GitHub App so PR CI starts without "Approve workflows to run"):
+# - Repository variable: ASF_UPDATER_APP_ID (safe in if: / vars.*)
+# - Repository secret:  ASF_UPDATER_APP_PRIVATE_KEY (PEM; only passed into the token step)
+# - Optional fallback secret: ASF_UPDATER_TOKEN (static installation token; expires)
+# dry_run uses github.token for read-only ASF API queries and never needs write auth.
 
 on:
   schedule:
-    # 06:00 UTC daily
+    # 06:00 UTC daily → 01:00 America/Lima
     - cron: "0 6 * * *"
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: "Diagnostic only: report current vs latest and exit without opening a PR"
+        required: false
+        type: boolean
+        default: false
       include_prereleases:
-        description: "Also consider ASF pre-releases (release candidates)"
+        description: "Also consider ASF pre-releases (release candidates). Separate from the stable daily path."
         required: false
         type: boolean
         default: false
@@ -38,24 +45,72 @@ jobs:
     name: Detect and open PR
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Never run untrusted PR code with write permissions.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
 
     steps:
+      # App ID lives in vars (allowed in if:). Private key stays in secrets and is only
+      # referenced in this step's `with:` — never in a condition expression.
+      - name: Create GitHub App installation token
+        id: app-token
+        if: ${{ vars.ASF_UPDATER_APP_ID != '' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.ASF_UPDATER_APP_ID }}
+          private-key: ${{ secrets.ASF_UPDATER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Resolve updater token
+        id: auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="${{ steps.app-token.outputs.token }}"
+          source="github.token"
+          if [[ -n "$token" ]]; then
+            source="GitHub App installation (fresh)"
+          else
+            token="${{ secrets.ASF_UPDATER_TOKEN }}"
+            if [[ -n "$token" ]]; then
+              source="ASF_UPDATER_TOKEN"
+            else
+              token="${{ github.token }}"
+            fi
+          fi
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          echo "Using updater credentials from: $source"
+
       - name: Checkout plugin
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           show-progress: false
+          # Same token for subsequent git push as for gh pr create.
+          token: ${{ steps.auth.outputs.token }}
+          persist-credentials: true
 
       - name: Detect ASF update and open PR
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.auth.outputs.token }}
           INCLUDE_PRERELEASES: ${{ inputs.include_prereleases == true && 'true' || 'false' }}
           FORCE_VERSION: ${{ inputs.force_version }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+          REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
+
+          version_gt() {
+            local a="$1" b="$2"
+            [[ "$a" == "$b" ]] && return 1
+            local first
+            first="$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -n1)"
+            [[ "$first" == "$b" ]]
+          }
+
+          git fetch origin main --quiet
+          git checkout -q origin/main
 
           current="$(sed -n 's/.*<ASFTargetVersion>\([^<]*\)<\/ASFTargetVersion>.*/\1/p' Directory.Build.props | head -n1)"
           plugin="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' ASFBotSocial/ASFBotSocial.csproj | head -n1)"
@@ -65,12 +120,21 @@ jobs:
             exit 1
           fi
 
+          if [[ ! "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Current ASFTargetVersion '$current' is not a four-part version"
+            exit 1
+          fi
+
+          # Read-only queries against JustArchiNET (no write token required).
           if [[ -n "${FORCE_VERSION:-}" ]]; then
             latest="$FORCE_VERSION"
+            echo "Candidate source: force_version input"
           elif [[ "$INCLUDE_PRERELEASES" == "true" ]]; then
             latest="$(gh api "repos/JustArchiNET/ArchiSteamFarm/releases?per_page=20" --jq '[.[] | select(.draft == false)][0].tag_name')"
+            echo "Candidate source: newest non-draft release (includes prereleases)"
           else
             latest="$(gh api repos/JustArchiNET/ArchiSteamFarm/releases/latest --jq .tag_name)"
+            echo "Candidate source: JustArchiNET/ArchiSteamFarm releases/latest"
           fi
 
           if [[ -z "$latest" ]]; then
@@ -88,20 +152,47 @@ jobs:
             exit 1
           fi
 
-          echo "Current ASF=$current | Latest ASF=$latest | Plugin=$plugin"
+          echo "Current ASF target (main)=${current}"
+          echo "Stable/candidate ASF from GitHub=${latest}"
+          echo "Plugin version on main=${plugin}"
+          echo "dry_run=${DRY_RUN} | include_prereleases=${INCLUDE_PRERELEASES}"
 
-          if [[ "$current" == "$latest" ]]; then
-            echo "Already targeting ASF $current. Nothing to do."
+          if ! version_gt "$latest" "$current"; then
+            echo "No stable ASF update: ${latest} is not greater than target ${current}. Nothing to do."
             exit 0
           fi
 
+          # dry_run: report only — no PR list / push / write credentials required beyond read.
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "dry_run=true: would open PR chore/asf-${latest} (ASF ${current} → ${latest}, plugin patch bump from ${plugin})."
+            echo "Skipping branch/PR creation."
+            exit 0
+          fi
+
+          branch="chore/asf-${latest}"
+          existing_json="$(gh pr list --repo "$REPO" --head "$branch" --state open --json number,url,headRefOid --jq '.[0] // empty')"
+          if [[ -n "$existing_json" ]]; then
+            pr_url="$(jq -r '.url' <<<"$existing_json")"
+            pr_num="$(jq -r '.number' <<<"$existing_json")"
+            pr_sha="$(jq -r '.headRefOid' <<<"$existing_json")"
+            echo "Open PR already exists for ASF $latest: $pr_url (#$pr_num, SHA $pr_sha)."
+            echo "Leaving the branch and commits unchanged (no force-push)."
+            exit 0
+          fi
+
+          if git ls-remote --heads origin "$branch" | grep -q .; then
+            echo "::warning::Branch origin/$branch exists without an open PR. Not rewriting it."
+            echo "Inspect: https://github.com/${REPO}/tree/${branch}"
+            exit 0
+          fi
+
+          # Ensure git push uses the same token as gh (checkout persist-credentials + explicit URL).
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          branch="chore/asf-${latest}"
           git checkout -B "$branch" origin/main
 
-          # Re-read after switching to main tip
           current="$(sed -n 's/.*<ASFTargetVersion>\([^<]*\)<\/ASFTargetVersion>.*/\1/p' Directory.Build.props | head -n1)"
           plugin="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' ASFBotSocial/ASFBotSocial.csproj | head -n1)"
           IFS='.' read -r maj min pat <<< "$plugin"
@@ -120,9 +211,9 @@ jobs:
             sed -i "s|ASF-${current}-|ASF-${latest}-|g" "$f"
             sed -i "s|\*\*${current}\*\*|**${latest}**|g" "$f"
             sed -i "s|\*\*${plugin}\*\*|**${new_plugin}**|g" "$f"
+            sed -i "s|badge/ASF-${current}-|badge/ASF-${latest}-|g" "$f"
           done
 
-          # Allowlist only — refuse unexpected paths (especially .github/workflows).
           mapfile -t changed < <(git status --porcelain | awk '{print $2}')
           allow=(
             "Directory.Build.props"
@@ -148,37 +239,33 @@ jobs:
           fi
 
           git commit -m "chore: target ASF ${latest} (plugin v${new_plugin})"
-          git push --force-with-lease -u origin "$branch"
+          git push -u origin "$branch"
 
           cat > /tmp/pr-body.md <<EOF
-## Summary
-- Bump ASF target **${current} → ${latest}** ([ArchiSteamFarm ${latest}](https://github.com/JustArchiNET/ArchiSteamFarm/releases/tag/${latest})).
-- Bump plugin version **${plugin} → ${new_plugin}** so a matching GitHub Release can be published after merge.
+          ## Summary
+          - Bump ASF target **${current} → ${latest}** ([ArchiSteamFarm ${latest}](https://github.com/JustArchiNET/ArchiSteamFarm/releases/tag/${latest})).
+          - Bump plugin version **${plugin} → ${new_plugin}** so a matching GitHub Release can be published after merge.
 
-## Notes
-- Single source of truth: \`Directory.Build.props\` → \`ASFTargetVersion\`.
-- CI must build + verify ASF bind against tag \`${latest}\` before merge.
-- After merge, \`Release on version bump\` creates tag \`v${new_plugin}\` **only after** a green build and publishes \`ASFBotSocial.zip\`.
-- This PR must not modify \`.github/workflows\` (allowlisted files only).
+          ## Notes
+          - Single source of truth: \`Directory.Build.props\` → \`ASFTargetVersion\`.
+          - CI must build + verify ASF bind + official ASF load smoke (\`Status\` HTTP 200) against tag \`${latest}\` before merge.
+          - After merge, \`Release on version bump\` creates tag \`v${new_plugin}\` **only after** a green build and publishes \`ASFBotSocial.zip\` + \`asf-compatibility.json\`.
+          - This PR must not modify \`.github/workflows\` (allowlisted files only).
+          - If Plugin CI waits on **Approve workflows to run**, set variable \`ASF_UPDATER_APP_ID\` and secret \`ASF_UPDATER_APP_PRIVATE_KEY\` so checks start automatically.
 
-## Test plan
-- [ ] Plugin CI passes (build + ASF bind verify)
-- [ ] Manual smoke: DLL loads in ArchiSteamFarm.exe **${latest}**
-- [ ] \`GET /Api/BotSocial/{bot}/Status\` responds after restart
-EOF
+          ## Test plan
+          - [ ] Plugin CI passes (build + ASF bind verify + official ASF load smoke with Status)
+          - [ ] Manual smoke optional: DLL loads in ArchiSteamFarm.exe **${latest}**
+          - [ ] \`GET /Api/BotSocial/{bot}/Status\` responds after restart
+          EOF
 
-          gh label create "asf-bump" --description "Automated ArchiSteamFarm version bump" --color "0E8A16" 2>/dev/null || true
+          gh label create "asf-bump" --repo "$REPO" --description "Automated ArchiSteamFarm version bump" --color "0E8A16" 2>/dev/null || true
 
-          existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
-          if [[ -n "$existing" ]]; then
-            gh pr edit "$existing" --title "chore: target ASF ${latest}" --body-file /tmp/pr-body.md
-            gh pr edit "$existing" --add-label "asf-bump" 2>/dev/null || true
-            echo "Updated PR #$existing"
-          else
-            gh pr create \
-              --title "chore: target ASF ${latest}" \
-              --body-file /tmp/pr-body.md \
-              --base main \
-              --head "$branch" \
-              --label "asf-bump"
-          fi
+          pr_url="$(gh pr create \
+            --repo "$REPO" \
+            --title "chore: target ASF ${latest}" \
+            --body-file /tmp/pr-body.md \
+            --base main \
+            --head "$branch" \
+            --label "asf-bump")"
+          echo "Opened PR: $pr_url"

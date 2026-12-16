@@ -1,9 +1,9 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<OutputType>Library</OutputType>
 		<AssemblyName>ASFBotSocial</AssemblyName>
 		<RootNamespace>ASFBotSocial</RootNamespace>
-		<Version>1.1.51</Version>
+		<Version>1.1.53</Version>
 		<Authors>Jeremias0618</Authors>
 		<Description>ASF plugin: friends, games, wishlist and inventory transfer IPC for ASF-ui Bot Social Hub.</Description>
 		<!-- ASFTargetVersion is defined once in Directory.Build.props -->
@@ -22,15 +22,14 @@
 	</Target>
 
 	<ItemGroup>
-		<PackageReference Include="JetBrains.Annotations" Version="2024.3.0" PrivateAssets="all" />
-		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" />
-		<PackageReference Include="Microsoft.OpenApi" Version="2.12.0" />
-		<PackageReference Include="SteamKit2" Version="3.4.0" />
-		<PackageReference Include="System.Composition.AttributedModel" Version="10.0.12" />
+		<!-- Match ASF plugins: compile against host assemblies; ship only ASFBotSocial.dll. -->
+		<PackageReference Include="JetBrains.Annotations" Version="2025.2.4" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="SteamKit2" Version="4.0.0-beta.2" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="System.Composition.AttributedModel" Version="11.0.0" IncludeAssets="compile" PrivateAssets="all" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- Compile against ASF APIs; stamp Version to the runtime ASF so the plugin loads. -->
 		<ProjectReference
 			Include="$(ASFProjectPath)"
 			ExcludeAssets="all"

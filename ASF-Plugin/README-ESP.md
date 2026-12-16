@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/Jeremias0618/ASF-Plugin/actions/workflows/ci.yml"><img src="https://github.com/Jeremias0618/ASF-Plugin/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License" /></a>
-  <img src="https://img.shields.io/badge/ASF-6.3.10.3-informational" alt="ASF target" />
+  <img src="https://img.shields.io/badge/ASF-7.0.0.12-informational" alt="ASF target" />
   <img src="https://img.shields.io/badge/.NET-10-512BD4" alt=".NET" />
   <a href="https://github.com/Jeremias0618/ASF-Plugin/releases">
     <img src="https://img.shields.io/github/downloads/Jeremias0618/ASF-Plugin/total?style=flat&label=descargas" alt="Descargas de GitHub Releases" />
@@ -72,10 +72,33 @@ Detén ASF primero. Sustituye `RUTA_DE_TU_ARCHISTEAMFARM` por la carpeta que con
 ```powershell
 cd "RUTA_DE_TU_ARCHISTEAMFARM"
 
-curl.exe -L -o ASFBotSocial.zip "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download/ASFBotSocial.zip"
-New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
-Expand-Archive -Path "ASFBotSocial.zip" -DestinationPath "plugins\ASFBotSocial" -Force
-Remove-Item "ASFBotSocial.zip"
+$rel = "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download"
+$asfExe = Get-Item ".\ArchiSteamFarm.exe"
+$installed = ($asfExe.VersionInfo.ProductVersion -replace '\+.*$','').Trim()
+if (-not $installed) { $installed = ($asfExe.VersionInfo.FileVersion -replace '\+.*$','').Trim() }
+
+curl.exe -L -o asf-compatibility.json "$rel/asf-compatibility.json"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path asf-compatibility.json)) {
+  Write-Warning "No hay asf-compatibility.json en el latest — se instala el ZIP sin comprobar versión (legado)."
+  curl.exe -L -o ASFBotSocial.zip "$rel/ASFBotSocial.zip"
+  New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
+  Expand-Archive -Path ASFBotSocial.zip -DestinationPath "plugins\ASFBotSocial" -Force
+  Remove-Item ASFBotSocial.zip -Force
+} else {
+  $meta = Get-Content asf-compatibility.json -Raw | ConvertFrom-Json
+  $target = [string]$meta.asfTargetVersion
+  Write-Host "ASF instalado=$installed | ZIP apunta a ASF=$target (plugin $($meta.pluginVersion))"
+  if ($installed -ne $target) {
+    Write-Host "Se conserva el DLL actual. Descarga un release para ASF $installed, o actualiza ASF a $target."
+    Remove-Item asf-compatibility.json -Force
+  } else {
+    curl.exe -L -o ASFBotSocial.zip "$rel/ASFBotSocial.zip"
+    New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
+    Expand-Archive -Path ASFBotSocial.zip -DestinationPath "plugins\ASFBotSocial" -Force
+    Remove-Item ASFBotSocial.zip, asf-compatibility.json -Force
+    Write-Host "ASFBotSocial instalado para ASF $target."
+  }
+}
 ```
 
 **Linux / macOS**
@@ -83,13 +106,37 @@ Remove-Item "ASFBotSocial.zip"
 ```bash
 cd "RUTA_DE_TU_ARCHISTEAMFARM"
 
-curl -L -o ASFBotSocial.zip "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download/ASFBotSocial.zip"
-mkdir -p plugins/ASFBotSocial
-unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
-rm ASFBotSocial.zip
+REL="https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download"
+if [[ -n "${ASF_INSTALLED_VERSION:-}" ]]; then
+  INSTALLED="$ASF_INSTALLED_VERSION"
+else
+  INSTALLED="$(strings ArchiSteamFarm 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+fi
+
+if ! curl -fsSL -o asf-compatibility.json "$REL/asf-compatibility.json"; then
+  echo "aviso: no hay asf-compatibility.json en latest — se instala el ZIP sin comprobar versión (legado)."
+  curl -fsSL -o ASFBotSocial.zip "$REL/ASFBotSocial.zip"
+  mkdir -p plugins/ASFBotSocial
+  unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
+  rm -f ASFBotSocial.zip
+else
+  TARGET="$(python3 -c "import json; print(json.load(open('asf-compatibility.json'))['asfTargetVersion'])")"
+  PLUGIN="$(python3 -c "import json; print(json.load(open('asf-compatibility.json')).get('pluginVersion',''))")"
+  echo "ASF instalado=${INSTALLED:-desconocido} | ZIP apunta a ASF=$TARGET (plugin $PLUGIN)"
+  if [[ -z "$INSTALLED" || "$INSTALLED" != "$TARGET" ]]; then
+    echo "Se conserva el DLL actual. Define ASF_INSTALLED_VERSION si falló la detección, o instala un release compatible."
+    rm -f asf-compatibility.json
+  else
+    curl -fsSL -o ASFBotSocial.zip "$REL/ASFBotSocial.zip"
+    mkdir -p plugins/ASFBotSocial
+    unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
+    rm -f ASFBotSocial.zip asf-compatibility.json
+    echo "ASFBotSocial instalado para ASF $TARGET."
+  fi
+fi
 ```
 
-Queda `plugins/ASFBotSocial/ASFBotSocial.dll`. Inicia ASF.
+Queda `plugins/ASFBotSocial/ASFBotSocial.dll` (y `asf-compatibility.json` en esa carpeta en releases nuevos). Inicia ASF.
 
 ## Estructura
 
@@ -120,7 +167,7 @@ Auth: la misma que el IPC de ASF (`Authentication` / `IPCPassword`).
 | Juegos | Library, Search, Stats, Achievements, Add, DiscoveryQueue |
 | Wishlist | List / Add / Remove / FollowAndAdd |
 | Inventario | `POST /Inventory/Transfer`, TradeOffers |
-| Reseñas propias | `GET /OwnReviews?page=N`, `GET /OwnReviews/{appId}`, `GET /OwnReviews/{appId}/Editor`, `POST /OwnReviews`, `PUT /OwnReviews/{appId}` (un bot por petición) |
+| Reseñas propias | `GET /OwnReviews?page=N`, `GET /OwnReviews/{appId}`, `GET /OwnReviews/{appId}/Editor`, `POST /OwnReviews`, `POST /OwnReviews/{appId}/Edit` (un bot por petición) |
 
 La **lectura** de inventario usa el IPC oficial de ASF (`GET /Api/Bot/{bot}/Inventory…`). La transferencia está en este plugin.
 
@@ -131,7 +178,7 @@ Reseñas escritas por **la propia cuenta del bot**. El autor es siempre el Steam
 - `GET /OwnReviews?page=N` — 10 entradas por página (fijo en Steam). `Total`, `HasMore` y `Complete` indican si la lista se leyó hasta el final; `Status: empty_unconfirmed` significa que Steam no devolvió nada ni un total (no hay reseñas **o** el perfil no se puede leer).
 - `GET /OwnReviews/{appId}` — texto completo, recomendación, tiempo de juego, contadores útil/divertida y premios.
 - `GET /OwnReviews/{appId}/Editor` — texto en bruto tal como está guardado, recomendación actual y el límite de 8000 caracteres; sirve para rellenar el formulario de edición. Solo responde si Steam muestra el formulario de autor (es decir, la reseña es del bot).
-- `PUT /OwnReviews/{appId}` — editar una reseña propia (`{ Recommended?, Text, ConfirmRatingReset }`). La propiedad se comprueba en el servidor (el formulario de autor debe aparecer con la sesión del propio bot). Cambiar la recomendación hace que Steam borre las valoraciones útil/divertida, así que exige `ConfirmRatingReset: true`; sin él falla con `rating_reset_unconfirmed` y no se envía nada. Si no hay cambios no se llama a Steam. Solo se informa éxito (`Verified: true`) tras releer la reseña desde Steam.
+- `POST /OwnReviews/{appId}/Edit` — editar una reseña propia (`{ Recommended?, Text, ConfirmRatingReset }`). Usa **POST** (no PUT): el ASF oficial autocontenido elimina atributos MVC no usados como `HttpPutAttribute`, lo que rompería `MapControllers` del IPC. La propiedad se comprueba en el servidor. Cambiar la recomendación hace que Steam borre las valoraciones útil/divertida, así que exige `ConfirmRatingReset: true`; sin él falla con `rating_reset_unconfirmed` y no se envía nada. Si no hay cambios no se llama a Steam. Solo se informa éxito (`Verified: true`) tras releer la reseña desde Steam.
 - `POST /OwnReviews` — publicar (`{ AppId, Recommended, Text, Language }`). Si el bot ya tiene una reseña de ese producto responde `409 review_exists` para que el cliente ofrezca editarla. Misma confirmación por relectura.
 - Las escrituras se serializan por bot (`operation_in_progress` si no) y nunca registran el texto de la reseña en el log.
 - Cada contador es `null` si Steam no lo devolvió; `0` solo se informa cuando Steam lo dijo. El contador de *no útil* no lo expone Steam y nunca se deduce.
@@ -148,7 +195,7 @@ Reseñas escritas por **la propia cuenta del bot**. El autor es siempre el Steam
 
 - **Web UI:** solo [Jeremias0618/ASF-ui](https://github.com/Jeremias0618/ASF-ui). La UI oficial de ASF **no** es compatible.
 - El DLL del plugin debe coincidir con la versión **exacta** de `ArchiSteamFarm.exe` (strong-name).
-- Objetivo actual: **6.3.10.3** (`ASFTargetVersion` en `Directory.Build.props` — única fuente de verdad).
+- Objetivo actual: **7.0.0.12** (`ASFTargetVersion` en `Directory.Build.props` — única fuente de verdad).
 - Reinicia ASF después de copiar el DLL (y de desplegar la UI del fork en `www/`).
 - Las mutaciones tienen rate limit. El abuso puede vulnerar los ToS de Steam.
 - **El inicio de sesión en Steam no forma parte de este plugin.** El asistente de ASF-ui usa solo el IPC oficial de ASF y funciona sin `ASFBotSocial`. Las preguntas `Y/N` de la consola de ASF (QR o credenciales, aprobación móvil o código) no se pueden responder mediante interfaces de plugin; consulta la tabla del [README de ASF-ui](https://github.com/Jeremias0618/ASF-ui/blob/main/README-ESP.md#asistente-de-inicio-de-sesión-en-steam-botnombrelogin).
@@ -162,16 +209,33 @@ dotnet restore ASFBotSocial/ASFBotSocial.csproj
 dotnet build ASFBotSocial/ASFBotSocial.csproj -c Release
 ```
 
+## Releases y compatibilidad con ASF
+
+| Release del plugin | ASF compatible | ASF-ui compatible | Notas |
+|--------------------|----------------|-------------------|-------|
+| **v1.1.51** | **7.0.0.12** | UI con edición PUT | Release etiquetado (`reviews.own.edit` legado) |
+| **siguiente** (este cambio) | **7.0.0.12** | UI con `reviews.own.edit.post` | Edición = `POST /OwnReviews/{appId}/Edit`. Despliega **DLL + ASF-ui juntos**; si no, Editar permanece oculto hasta que la DLL anuncie `reviews.own.edit.post`. |
+
+Cada GitHub Release se compila y verifica contra **un tag exacto** de ArchiSteamFarm. Instala el ZIP del release que coincida con tu `ArchiSteamFarm.exe`. Los tags antiguos (p. ej. `v1.1.51`) siguen disponibles para esa línea de ASF.
+
+**Instalación:** detén ASF → extrae `ASFBotSocial.zip` en `plugins/ASFBotSocial/` → arranca ASF.
+
+**Recuperar un release incompleto:** si el tag/release existe pero falta `ASFBotSocial.zip`, ejecuta **Plugin Release** (`workflow_dispatch`) con ese tag. Resuelve el commit del tag **antes** del checkout, recompila ese SHA y adjunta el ZIP. No adjunta una build de la punta de `main` a un tag histórico. Un release completo (SHA correcto + ZIP) no se duplica.
+
 ## CI / CD
 
 | Workflow | Disparador | Propósito |
 |----------|------------|-----------|
-| **Plugin CI** | push/PR a `main`/`develop` | Build Release (Ubuntu), artefacto DLL |
-| **Update ASF target** | cron diario + manual | Detecta releases de [ArchiSteamFarm](https://github.com/JustArchiNET/ArchiSteamFarm) → abre PR (solo archivos en allowlist) |
-| **Release on version bump** | push a `main` (cambio de versión) | Build + verificación de bind → tag `vX.Y.Z` → ZIP (nunca etiqueta antes de un build verde) |
-| **Plugin Release** | tag `v*` | Misma verificación; omite si el release ya existe |
+| **Plugin CI** | push/PR a `main`/`develop` | Build Release contra el tag **exacto** de `ASFTargetVersion`, bind de ensamblado, carga smoke con ASF oficial (sin cuentas Steam), artefacto DLL |
+| **Update ASF target** | diario 06:00 UTC (01:00 Perú) + manual | Si hay un ASF estable **mayor** que el de `main`, abre **un** PR (`chore/asf-<versión>`). Una segunda ejecución informa la URL del PR y **no** hace force-push. Prereleases solo con `include_prereleases` / `force_version`. Diagnóstico: `dry_run`. |
+| **Release on version bump** | push a `main` (props de versión) + manual | Publicador principal: build del `GITHUB_SHA` → tag `vX.Y.Z` → `ASFBotSocial.zip`. Releases completos se validan (SHA + ZIP) y se omiten; incompletos fallan con error claro. |
+| **Plugin Release** | manual (tag obligatorio) | Solo recuperación (ya no publica por push de tags). Resuelve el tag **antes** del checkout. |
 
-La versión de ASF **no** se duplica en los workflows: CI/Release leen `Directory.Build.props`. El CI comprueba el tag de ASF y el bind del DLL; el smoke test en runtime sigue siendo manual. Fusiona los PR de bump solo si el CI está en verde. Activa protección de rama según [CONTRIBUTING.md](CONTRIBUTING.md).
+La versión de ASF **no** se duplica en los workflows: leen `Directory.Build.props`. Fusiona los PR de bump solo con **Plugin CI** en verde. Conviene exigir ese check (y una revisión humana) en `main`.
+
+### Token de GitHub App (opcional, recomendado)
+
+Los PR creados con `GITHUB_TOKEN` pueden quedar en **Approve workflows to run**. Para que Plugin CI arranque solo, crea una GitHub App limitada a este repo con escritura en **Contents** y **Pull requests**, instálala y define el secret `ASF_UPDATER_TOKEN`. El actualizador lo usa si existe; los publicadores siguen con `GITHUB_TOKEN`.
 
 Ver [CONTRIBUTING.md](CONTRIBUTING.md) (en inglés).
 
